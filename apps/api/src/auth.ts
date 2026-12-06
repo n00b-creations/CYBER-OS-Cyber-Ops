@@ -16,6 +16,8 @@ const rolePermissions: Record<Role, readonly Permission[]> = {
   viewer: ['lead:read','opportunity:read','campaign:read']
 };
 
+export type MembershipResolver = (userId: string, organizationId: string) => Promise<Role | undefined>;
+
 export interface AuthPrincipal {
   userId: string;
   organizationId: string;
@@ -46,7 +48,7 @@ export class Authenticator {
     if (jwksUrl) this.jwks = createRemoteJWKSet(new URL(jwksUrl));
   }
 
-  async authenticate(request: Request): Promise<AuthPrincipal> {
+  async authenticate(request: Request, resolveMembership?: MembershipResolver): Promise<AuthPrincipal> {
     const authorization = request.headers.get('authorization');
     if (!authorization?.startsWith('Bearer ')) throw new AuthError(401, 'Missing bearer token');
     if (!this.jwks || !this.issuer || !this.audience) {
@@ -61,11 +63,20 @@ export class Authenticator {
 
     const userId = stringClaim(payload, 'sub');
     const organizationId = stringClaim(payload, 'org_id') ?? stringClaim(payload, 'organization_id');
-    const roles = rolesClaim(payload);
-    if (!userId || !organizationId || roles.length === 0) {
+    const tokenRoles = rolesClaim(payload);
+    if (!userId || !organizationId || tokenRoles.length === 0) {
       throw new AuthError(403, 'Token is missing required identity or organization claims');
     }
 
+    // When configured, the database membership is authoritative. JWT roles are
+    // treated only as an identity-provider hint, never as the permission source.
+    const membershipRole = resolveMembership
+      ? await resolveMembership(userId, organizationId)
+      : undefined;
+    if (resolveMembership && !membershipRole) {
+      throw new AuthError(403, 'User is not an active member of this organization');
+    }
+    const roles = membershipRole ? [membershipRole] : tokenRoles;
     const permissions = [...new Set(roles.flatMap(role => rolePermissions[role]))];
     return { userId, organizationId, roles, permissions, claims: payload };
   }
