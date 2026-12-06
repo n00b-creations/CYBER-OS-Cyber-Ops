@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Pool } from 'pg';
 import { PostgresCrmRepository } from './postgres-repository.js';
+import { PostgresMembershipRepository } from './postgres-membership.js';
+import { PostgresAuditSink } from './postgres-audit.js';
 
 const appUrl = process.env.TEST_DATABASE_URL;
 const adminUrl = process.env.TEST_DATABASE_ADMIN_URL;
@@ -30,6 +32,13 @@ integration('PostgreSQL RLS prevents cross-tenant reads and writes', async () =>
       [orgA, 'JARVIS Test A', orgB, 'JARVIS Test B'],
     );
     await admin.query('delete from leads where organization_id in ($1, $2)', [orgA, orgB]);
+    await admin.query('delete from audit_events where organization_id in ($1, $2)', [orgA, orgB]);
+    await admin.query('delete from organization_members where organization_id in ($1, $2)', [orgA, orgB]);
+    await admin.query(
+      `insert into organization_members (organization_id, user_id, role)
+       values ($1, 'user-a', 'analyst'), ($2, 'user-b', 'viewer')`,
+      [orgA, orgB],
+    );
     await admin.query(
       `insert into leads (id, organization_id, name, company, email, source, score, stage)
        values (gen_random_uuid(), $1, 'A Lead', 'A Corp', 'a@example.test', 'integration', 90, 'qualified'),
@@ -37,6 +46,47 @@ integration('PostgreSQL RLS prevents cross-tenant reads and writes', async () =>
       [orgA, orgB],
     );
     await admin.query('commit');
+
+    const memberships = new PostgresMembershipRepository(app);
+    assert.equal(await memberships.resolveRole('user-a', orgA), 'analyst');
+    assert.equal(await memberships.resolveRole('user-a', orgB), undefined);
+    assert.equal(await memberships.resolveRole('missing-user', orgA), undefined);
+
+    const auditSink = new PostgresAuditSink(app);
+    await auditSink.append({
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      organizationId: orgA,
+      actorUserId: 'user-a',
+      correlationId: 'audit-test-a',
+      action: 'integration.tenant-a',
+      resourceType: 'integration-test',
+      outcome: 'success',
+      metadata: {},
+      createdAt: new Date().toISOString(),
+    });
+    await auditSink.append({
+      id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      organizationId: orgB,
+      actorUserId: 'user-b',
+      correlationId: 'audit-test-b',
+      action: 'integration.tenant-b',
+      resourceType: 'integration-test',
+      outcome: 'success',
+      metadata: {},
+      createdAt: new Date().toISOString(),
+    });
+    const auditClient = await app.connect();
+    try {
+      await auditClient.query('begin');
+      await auditClient.query("select set_config('app.organization_id', $1, true)", [orgA]);
+      const visibleAudit = await auditClient.query<{ action: string }>(
+        "select action from audit_events where correlation_id like 'audit-test-%' order by action",
+      );
+      assert.deepEqual(visibleAudit.rows.map(row => row.action), ['integration.tenant-a']);
+      await auditClient.query('rollback');
+    } finally {
+      auditClient.release();
+    }
 
     const repository = new PostgresCrmRepository(app);
     const aLeads = await repository.listLeads(orgA);
@@ -83,6 +133,8 @@ integration('PostgreSQL RLS prevents cross-tenant reads and writes', async () =>
     }
   } finally {
     await admin.query('delete from leads where organization_id in ($1, $2)', [orgA, orgB]);
+    await admin.query('delete from audit_events where organization_id in ($1, $2)', [orgA, orgB]);
+    await admin.query('delete from organization_members where organization_id in ($1, $2)', [orgA, orgB]);
     await admin.query('delete from organizations where id in ($1, $2)', [orgA, orgB]);
     await Promise.all([app.end(), admin.end()]);
   }
