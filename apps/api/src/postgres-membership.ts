@@ -15,13 +15,12 @@ export class PostgresMembershipRepository {
         'select role from organization_members where organization_id = $1 and user_id = $2 limit 1',
         [organizationId, userId],
       );
-      await client.query('commit');
       const role = result.rows[0]?.role;
-      if (role === undefined) return undefined;
-      if (!roles.has(role as Role)) {
+      if (role !== undefined && !roles.has(role as Role)) {
         throw new Error('Organization membership contains an unsupported role');
       }
-      return role as Role;
+      await client.query('commit');
+      return role as Role | undefined;
     } catch (error) {
       await client.query('rollback').catch(() => undefined);
       throw error;
