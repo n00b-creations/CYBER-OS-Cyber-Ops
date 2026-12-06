@@ -28,13 +28,11 @@ test('tenant identity is represented separately from permissions', () => {
 });
 
 test('viewer membership grants read-only permissions', () => {
-  const { rolePermissions } = requireRolePermissions();
   assert.deepEqual(rolePermissions.viewer, ['lead:read', 'opportunity:read', 'campaign:read']);
 });
 
 test('operator membership grants operational writes but not administration', () => {
-  const { rolePermissions } = requireRolePermissions();
-  assert.ok(rolePermissions.operator.includes('lead:write'));
+    assert.ok(rolePermissions.operator.includes('lead:write'));
   assert.ok(rolePermissions.operator.includes('opportunity:write'));
   assert.ok(!rolePermissions.operator.includes('security:manage'));
   assert.ok(!rolePermissions.operator.includes('billing:manage'));
@@ -47,4 +45,3 @@ test('analyst membership cannot mutate CRM records', () => {
   assert.ok(!rolePermissions.analyst.includes('opportunity:write'));
 });
 
-function requireRolePermissions() { return { rolePermissions }; }
