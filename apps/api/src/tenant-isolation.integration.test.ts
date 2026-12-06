@@ -73,7 +73,6 @@ integration('PostgreSQL RLS prevents cross-tenant reads and writes', async () =>
         ),
       );
       await direct.query('rollback');
-      await direct.query('rollback');
 
       await direct.query('begin');
       const noContextRead = await direct.query('select id from leads');
