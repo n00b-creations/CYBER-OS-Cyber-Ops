@@ -5,6 +5,7 @@ import { audit, ConsoleAuditSink, type AuditSink } from './audit.js';
 import { MemoryCrmRepository, type CrmRepository, type CreateLeadInput, type CreateOpportunityInput } from './repository.js';
 import { createPostgresPool, PostgresCrmRepository } from './postgres-repository.js';
 import { PostgresAuditSink } from './postgres-audit.js';
+import { PostgresMembershipRepository } from './postgres-membership.js';
 import { FixedWindowRateLimiter } from './rate-limit.js';
 
 const port = Number(process.env.PORT ?? 8787);
@@ -13,32 +14,13 @@ const usePostgres = Boolean(process.env.DATABASE_URL);
 const pool = usePostgres ? createPostgresPool() : undefined;
 const repository: CrmRepository = pool ? new PostgresCrmRepository(pool) : new MemoryCrmRepository();
 const auditSink: AuditSink = pool ? new PostgresAuditSink(pool) : new ConsoleAuditSink();
+const membershipRepository = pool ? new PostgresMembershipRepository(pool) : undefined;
 const startedAt = Date.now();
 const maxBodyBytes = Number(process.env.MAX_BODY_BYTES ?? 64 * 1024);
 const rateLimiter = new FixedWindowRateLimiter(Number(process.env.RATE_LIMIT_PER_MINUTE ?? 120));
 const allowedOrigins = new Set((process.env.CORS_ALLOWED_ORIGINS ?? '').split(',').map(value => value.trim()).filter(Boolean));
 const leadStages = new Set(['new', 'qualified', 'opportunity', 'won', 'lost']);
 const opportunityStages = new Set(['discovery', 'qualification', 'proposal', 'negotiation', 'won', 'lost']);
-
-async function resolveOrganizationRole(userId: string, organizationId: string): Promise<import('./auth.js').Role | undefined> {
-  if (!pool) return undefined;
-  const client = await pool.connect();
-  try {
-    await client.query('begin');
-    await client.query("select set_config('app.organization_id', $1, true)", [organizationId]);
-    const result = await client.query<{ role: import('./auth.js').Role }>(
-      'select role from organization_members where organization_id = $1 and user_id = $2 limit 1',
-      [organizationId, userId],
-    );
-    await client.query('commit');
-    return result.rows[0]?.role;
-  } catch (error) {
-    await client.query('rollback').catch(() => undefined);
-    throw error;
-  } finally {
-    client.release();
-  }
-}
 
 function json(status: number, body: unknown, correlationId: string): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-correlation-id': correlationId } });
@@ -79,7 +61,7 @@ async function handle(req: IncomingMessage): Promise<Response> {
   if (req.method === 'GET' && url.pathname === '/readyz') { if (pool) { try { await pool.query('select 1'); } catch { return securityHeaders(json(503, { status: 'not-ready' }, correlationId), origin); } } return securityHeaders(json(200, { status: 'ready' }, correlationId), origin); }
   const request = new Request(url, { method: req.method, headers: new Headers(Object.entries(req.headers).flatMap(([key, value]) => value == null ? [] : [[key, Array.isArray(value) ? value.join(',') : value]])) });
   let principal: AuthPrincipal;
-  try { principal = await authenticator.authenticate(request, pool ? resolveOrganizationRole : undefined); } catch (error) { if (error instanceof AuthError) return securityHeaders(json(error.status, { error: error.message, correlationId }, correlationId), origin); console.error(error); return securityHeaders(json(401, { error: 'Authentication failed', correlationId }, correlationId), origin); }
+  try { principal = await authenticator.authenticate(request, membershipRepository ? membershipRepository.resolveRole.bind(membershipRepository) : undefined); } catch (error) { if (error instanceof AuthError) return securityHeaders(json(error.status, { error: error.message, correlationId }, correlationId), origin); console.error(error); return securityHeaders(json(401, { error: 'Authentication failed', correlationId }, correlationId), origin); }
   try {
     if (req.method === 'GET' && url.pathname === '/v1/me') { await audit(auditSink, principal, { correlationId, action: 'identity.read', resourceType: 'user', resourceId: principal.userId, outcome: 'success', metadata: {} }); return securityHeaders(json(200, { userId: principal.userId, organizationId: principal.organizationId, roles: principal.roles, permissions: principal.permissions }, correlationId), origin); }
     if (req.method === 'GET' && url.pathname === '/v1/leads') { requirePermission(principal, 'lead:read'); const leads = await repository.listLeads(principal.organizationId); await audit(auditSink, principal, { correlationId, action: 'lead.list', resourceType: 'lead', outcome: 'success', metadata: { count: leads.length } }); return securityHeaders(json(200, { data: leads }, correlationId), origin); }
