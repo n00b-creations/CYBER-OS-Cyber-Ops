@@ -8,7 +8,7 @@ export type Permission =
   | 'ai:run' | 'ai:approve'
   | 'integration:manage' | 'billing:manage' | 'security:manage';
 
-const rolePermissions: Record<Role, readonly Permission[]> = {
+export const rolePermissions: Record<Role, readonly Permission[]> = {
   owner: ['lead:read','lead:write','opportunity:read','opportunity:write','campaign:read','campaign:write','ai:run','ai:approve','integration:manage','billing:manage','security:manage'],
   admin: ['lead:read','lead:write','opportunity:read','opportunity:write','campaign:read','campaign:write','ai:run','ai:approve','integration:manage','security:manage'],
   operator: ['lead:read','lead:write','opportunity:read','opportunity:write','campaign:read','campaign:write','ai:run'],
@@ -64,7 +64,7 @@ export class Authenticator {
     const userId = stringClaim(payload, 'sub');
     const organizationId = stringClaim(payload, 'org_id') ?? stringClaim(payload, 'organization_id');
     const tokenRoles = rolesClaim(payload);
-    if (!userId || !organizationId || tokenRoles.length === 0) {
+    if (!userId || !organizationId || (!resolveMembership && tokenRoles.length === 0)) {
       throw new AuthError(403, 'Token is missing required identity or organization claims');
     }
 
