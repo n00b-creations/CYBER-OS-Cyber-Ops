@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Pool } from 'pg';
 
@@ -18,9 +19,11 @@ async function runMigrations(): Promise<void> {
     ssl: process.env.DB_SSL === 'false' ? false : { rejectUnauthorized: true },
   });
   const client = await pool.connect();
+  let lockAcquired = false;
 
   try {
     await client.query('select pg_advisory_lock($1::bigint)', [lockKey]);
+    lockAcquired = true;
     await client.query(`
       create table if not exists public.jarvis_schema_migrations (
         name text primary key,
@@ -30,7 +33,7 @@ async function runMigrations(): Promise<void> {
     `);
 
     const files = (await readdir(migrationDirectory))
-      .filter((name) => /^\\d+_[a-z0-9_-]+\\.sql$/.test(name))
+      .filter((name) => /^[0-9]+_[a-z0-9_-]+[.]sql$/.test(name))
       .sort();
 
     if (files.length === 0) throw new Error(`No SQL migrations found in ${migrationDirectory}`);
@@ -41,7 +44,7 @@ async function runMigrations(): Promise<void> {
     const appliedByName = new Map(applied.rows.map((row) => [row.name, row.checksum]));
 
     for (const name of files) {
-      const sql = await readFile(new URL(name, `file://${migrationDirectory.replace(/\\/$/, '')}/`), 'utf8');
+      const sql = await readFile(join(migrationDirectory, name), 'utf8');
       const checksum = createHash('sha256').update(sql).digest('hex');
       const existingChecksum = appliedByName.get(name);
 
@@ -68,7 +71,9 @@ async function runMigrations(): Promise<void> {
       }
     }
   } finally {
-    await client.query('select pg_advisory_unlock($1::bigint)', [lockKey]).catch(() => undefined);
+    if (lockAcquired) {
+      await client.query('select pg_advisory_unlock($1::bigint)', [lockKey]).catch(() => undefined);
+    }
     client.release();
     await pool.end();
   }
