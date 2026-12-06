@@ -20,6 +20,14 @@ PostgreSQL RLS is defense in depth behind API authorization. Tenant-scoped repos
 
 `apps/api/src/tenant-isolation.integration.test.ts` verifies that Organization A and B cannot read each other's records, cross-tenant SELECTs return zero rows, and cross-tenant INSERTs are rejected. It is skipped unless `TEST_DATABASE_URL`, `TEST_DATABASE_ADMIN_URL`, and `TEST_DATABASE_MIGRATIONS_APPLIED=true` are supplied. The test database must already have migrations 001 and 002 applied, and the application test role must not bypass RLS. The GitHub Actions workflow provisions PostgreSQL 16, applies migrations, creates a non-owner/non-superuser/non-BYPASSRLS role, grants table privileges, and runs this integration test against that role.
 
+### Organization membership authorization
+
+When PostgreSQL persistence is enabled, the API validates the JWT subject and organization claim against `organization_members` on every authenticated request. The stored membership role is authoritative; JWT role claims do not grant permissions. A missing membership is rejected with 403. The membership lookup runs inside a transaction with `app.organization_id` set locally, so the existing RLS policy scopes the lookup.
+
+The in-memory adapter remains a development-only compatibility path and uses token role claims. Production deployments must use PostgreSQL and seed organization membership through a trusted administrative/onboarding process. Do not let the browser choose or write its own organization role.
+
+The role policy is covered by `apps/api/src/authz.test.ts`: viewer is read-only, analyst can run AI but cannot mutate CRM records, and operator can perform operational writes but cannot administer security or billing.
+
 ## P1 — revenue operations
 
 - lead/company/contact records
