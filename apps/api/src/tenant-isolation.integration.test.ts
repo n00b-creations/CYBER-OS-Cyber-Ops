@@ -55,6 +55,16 @@ integration('PostgreSQL RLS prevents cross-tenant reads and writes', async () =>
       await direct.query("select set_config('app.organization_id', $1, true)", [orgA]);
       const crossTenantRead = await direct.query('select organization_id from leads where organization_id = $1', [orgB]);
       assert.equal(crossTenantRead.rowCount, 0, 'RLS must hide another tenant');
+      const crossTenantUpdate = await direct.query(
+        "update leads set score = 99 where organization_id = $1",
+        [orgB],
+      );
+      assert.equal(crossTenantUpdate.rowCount, 0, 'RLS must prevent cross-tenant updates');
+      const crossTenantDelete = await direct.query(
+        'delete from leads where organization_id = $1',
+        [orgB],
+      );
+      assert.equal(crossTenantDelete.rowCount, 0, 'RLS must prevent cross-tenant deletes');
       await assert.rejects(
         () => direct.query(
           `insert into leads (id, organization_id, name, company, email, source, score, stage)
@@ -62,6 +72,12 @@ integration('PostgreSQL RLS prevents cross-tenant reads and writes', async () =>
           [orgB],
         ),
       );
+      await direct.query('rollback');
+      await direct.query('rollback');
+
+      await direct.query('begin');
+      const noContextRead = await direct.query('select id from leads');
+      assert.equal(noContextRead.rowCount, 0, 'RLS must fail closed without tenant context');
       await direct.query('rollback');
     } finally {
       direct.release();
