@@ -32,14 +32,13 @@ test('viewer membership grants read-only permissions', () => {
 });
 
 test('operator membership grants operational writes but not administration', () => {
-    assert.ok(rolePermissions.operator.includes('lead:write'));
+  assert.ok(rolePermissions.operator.includes('lead:write'));
   assert.ok(rolePermissions.operator.includes('opportunity:write'));
   assert.ok(!rolePermissions.operator.includes('security:manage'));
   assert.ok(!rolePermissions.operator.includes('billing:manage'));
 });
 
 test('analyst membership cannot mutate CRM records', () => {
-  const { rolePermissions } = requireRolePermissions();
   assert.ok(rolePermissions.analyst.includes('ai:run'));
   assert.ok(!rolePermissions.analyst.includes('lead:write'));
   assert.ok(!rolePermissions.analyst.includes('opportunity:write'));
